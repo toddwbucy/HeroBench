@@ -12,6 +12,7 @@ reads as it always did.
 ## What is here
 
     replay-viewer/    a static HTML and JS replay viewer for agent runs
+    play/             plays one game with an agent through Weaver Web
     docs/             the design record for the above
 
 ## replay-viewer
