@@ -350,6 +350,37 @@ class Breaking(Case):
         web = self.web(lambda n, text: {"state": "not_known"}); self.game = self.at("g2")
         self.assertEqual((self.start(web)[0], len(web.sent)), (1, 3))
 
+    def test_a_stop_after_the_last_message_sends_no_other(self):
+        # Two messages were lost and have their replies since, so two lines are told of them.
+        # The third game ends for want of room, with no last message at all.
+        lost, real = {"state": "not_known"}, play.Game.write
+        class Break(BaseException): pass
+        for end in ("done", {"text": "move 1 0", "cut": "capacity"}):
+            def met():
+                web = self.web(way([lost, lost, end])); agent = web.agent
+                def late(n, text):
+                    if n == 3:
+                        for one in (0, 1): web.held[one + 1] |= {"state": "answered", "turn": f"t-{one + 1}", "text": "hm"}
+                    return agent(n, text)
+                web.agent = late
+                return web
+            self.game = self.at(f"whole-{end == 'done'}"); web = met(); self.assertEqual(self.start(web)[0], 0)
+            whole, sent = [one["line"] for one in self.lines()], len(web.sent)
+            self.assertEqual((whole.count("late"), whole[-1]), (2, "end"))
+            for at in range(whole.index("late"), len(whole)):
+                with self.subTest(end=end, at=at):
+                    self.game = self.at(f"g-{end == 'done'}-{at}"); web = met(); count = [0]
+                    def write(self, line, **members):
+                        count[0] += 1
+                        if count[0] == at + 1: raise Break
+                        return real(self, line, **members)
+                    play.Game.write = write
+                    try:
+                        with self.assertRaises(Break): self.start(web)
+                    finally: play.Game.write = real
+                    self.assertEqual(self.go(web)[0], 0)
+                    self.assertEqual(([one["line"] for one in self.lines()], len(web.sent)), (whole, sent))
+
     def test_what_a_person_has_to_mend_stops_it_and_go_goes_on(self):
         for word in ("not_loaded", "day_used", "owner_may_not", "another_run", "a_word_of_tomorrow"):
             with self.subTest(word):
@@ -509,6 +540,15 @@ class PlayingOn(Case):
             code, said = self.on(web, text)
             self.assertEqual(code, 1); self.assertIn(words, said["stopped"]); self.assertEqual(web.sent, [])
             self.assertFalse(os.path.exists(self.at("two")))
+
+    def test_a_first_reply_that_is_not_there_is_no_reply_of_the_agent(self):
+        changed = self.first(); web = self.second(); web.last |= {"state": "gone", "text": None}
+        code, said = self.on(web, changed)
+        self.assertEqual((code, web.sent), (1, [])); self.assertIn("is not there to read", said["stopped"])
+        # Nothing was written, so the same call goes on once the record has come.
+        self.assertFalse(os.path.exists(self.at("two")))
+        web.last |= {"state": "answered", "text": "move 1 1"}
+        self.assertEqual(self.on(web, changed)[1]["accepted"], 6)
 
     def test_a_first_reply_that_holds_no_action_is_told(self):
         web = self.second(reply="Let me think.", replies=["done"])

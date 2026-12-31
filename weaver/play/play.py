@@ -758,8 +758,11 @@ def play(game, web, server, most):
             game.write("did", number=last["number"], action=last["action"], status=status,
                        answer=answer)
             continue
-        if last["line"] == "closed":
-            return over(game, web, board, last["why"])
+        # The last message had its end. Lines of late replies may stand after it, where the
+        # program stopped among them.
+        closed = game.of("closed")
+        if closed:
+            return over(game, web, board, closed[-1]["why"])
         turned = game.of("turn")
         why = None
         if board.over:
@@ -808,8 +811,11 @@ def play(game, web, server, most):
 
 
 def over(game, web, board, why):
-    # A message that was lost may have got its reply since. It is told and never acted on.
+    # A message that was lost may have got its reply since. It is told, once, and never acted on.
+    told = [one["number"] for one in game.of("late")]
     for one in game.of("lost"):
+        if one["number"] in told:
+            continue
         late = web.once("GET", f"messages/{one['number']}")
         if late and late.get("state") not in (None, one["state"]):
             game.write("late", number=one["number"], state=late["state"], turn=late.get("turn"),
@@ -871,6 +877,9 @@ def carry_on(first, path, web, server, through, changed):
         break
     if (turn.get("by") or {}).get("kind") != "played_on" or turn_of(turn) != through + 1:
         raise Stop(f"the last turn of this run is not the one played on from turn {through}")
+    if turn["state"] == "gone":
+        # Read as a reply with no action, it would tell the agent what it did not do.
+        raise Stop("the first reply of the second run is not there to read")
     head = {name: value for name, value in first.head.items() if name != "line"}
     second = Game(path, fresh=True)
     second.write("game", **{**head, "run": talk["run"], "through": through,
