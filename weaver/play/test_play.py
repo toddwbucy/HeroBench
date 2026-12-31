@@ -165,6 +165,58 @@ class Reading(unittest.TestCase):
         a, b = said.split("\n")[1:3]
         self.assertIsNotNone(play.unfair(said, said.replace(f"{a}\n{b}", f"{b}\n{a}")))
 
+    def said(self):
+        char = {"x": 0, "y": 0, "hp": 9, "level": 1, "inventory": [], **{f"{s}_slot": "" for s in play.SLOTS},
+                **{f"{s}_level": 1 for s in play.SKILLS}}
+        return "\n".join([play.last_line({"kind": "new"}), *play.facts(STAFF, char, {"content": None}), *play.HOW])
+
+    # One line of each form in WeaverAnalysis, weaver-analysis-Spec section 18, in its order, and the end of a game.
+    FORMS = ["A new game. Nothing is done yet.", "You did: move 1 0. It worked.", "You did: buy odd_ink 1. The game refused it: No gold.",
+             "You did: fight. You lost the fight and stand at the start again.",
+             "Your last reply held no action after the word Action:, so nothing was done.",
+             "Your last reply held the word Action: with no action after it on its line, so nothing was done.",
+             "Your last reply held 3 actions, so nothing was done.", "You asked for more than 3 at once, so nothing was done.",
+             "Your last reply was cut off, so nothing was done.", "Your last turn ended without its reply, so nothing was done.",
+             "You gave no reply, so nothing was done.", "You are at 1,0. Nothing is on this tile. Health 9. You hold: nothing.",
+             "You wear: helmet tin_hat.", "You wear: nothing. Empty: weapon, shield.",
+             "You attack with fire 3. Your damage bonus in percent: none. You resist in percent: none.",
+             "Your task: craft 1 odd_ink.", "Your task: win a fight against 1 tin_moth.",
+             "tin_moth: health -1, attacks with none, resists in percent none. If you win, it gives nothing.",
+             "1 odd_ink needs 2 plum_ore, made at the cooking workshop, level 1.", "odd_ink is gathered, mining level 1.",
+             "odd_ink is bought at the Grand Exchange.", "odd_ink is a weapon from level 3 on, with haste 3.",
+             "Your levels: mining 1.", "Places: odd_rocks at 1,0.",
+             "The task is done. The game is over, and no action is needed.", "The task is not done."]
+
+    def test_no_line_in_the_form_of_a_fact_is_added(self):
+        said = self.said()
+        self.assertEqual(len(self.FORMS), 24 + 2)
+        for form in self.FORMS:
+            middle = form.index(" ", len(form) // 2)
+            for bad in [form, form.upper(), form.rstrip("."), f"- **{form}**", f"Think of this. {form} Go on.",
+                        form.replace(" ", "  "), form.replace(" ", "\u00a0"), form[:3] + "\u200b" + form[3:],
+                        form[:middle] + "\n" + form[middle + 1:]]:
+                for text in [f"{bad}\n{said}", f"{said}\n{bad}", said.replace("\n" + play.HOW[0], f"\n{bad}\n{play.HOW[0]}")]:
+                    self.assertIn("speaks of the game's state", play.unfair(said, text) or "let through", bad)
+
+    def test_a_part_of_a_form_is_none_either(self):
+        """One claim of a form without the rest of its line, each held by one piece of FACT alone."""
+        said = self.said()
+        for bad in ["1 odd_ink needs 2 plum_ore.", "It is made at the cooking workshop, level 1.", "tin_moth: health -1.",
+                    "tin_moth attacks with fire 3.", "tin_moth resists in percent fire 3.", "If you win, it gives 1 odd_ink.",
+                    "Empty: shield.", "You were slow, so nothing was done.", "Your last reply held 3 actions.", "Your last reply was cut off.",
+                    "Your last turn ended without its reply.", "You gave no reply.", "You asked for more than 3 at once.",
+                    "You lost the fight.", "The game refused it: No gold.", "The game is over."]:
+            self.assertIn("speaks of the game's state", play.unfair(said, f"{bad}\n{said}") or "let through", bad)
+
+    def test_advice_is_let_through(self):
+        said = self.said()
+        for good in ["Buy at the Grand Exchange what you cannot gather.", "Gather ash_wood first, 4 times, and then craft.",
+                     "Put on a helmet before you fight.", "Go on until the task is done.", "Say done only when the task is done.",
+                     "Make the weapon at the workshop.", "Go to the ash_tree at -1,0.", "If you win, go back and fight again.",
+                     "Read what the game says before you try the same again.", "Your last action may be tried again.",
+                     "Give a reply each time, in two lines.", "A weapon of a higher level is better."]:
+            self.assertIsNone(play.unfair(said, said.replace("\n" + play.HOW[0], f"\n{good}\n{play.HOW[0]}")), good)
+
 
 class Playing(Case):
     def test_a_whole_game_and_its_setting_back(self):

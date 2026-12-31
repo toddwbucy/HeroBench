@@ -114,6 +114,17 @@ class Messages(unittest.TestCase):
         for sentence in (DONE, NOT_DONE, OVER):
             self.assertIn(f'"{sentence}"', code)
 
+    def test_no_line_of_a_message_can_be_added_to_one(self):
+        """**Every fact and every outcome that the driver writes is refused as an added line**,
+        so one whose words change is met here. Made of the messages themselves: each line of
+        them with other names in it, put into another message."""
+        first = messages()["new"]
+        lines = {line for text in messages().values() for line in text.split("\n")}
+        lines = {line.replace("plum", "iron").replace("odd", "blue") for line in lines - set(play.HOW)}
+        self.assertGreater(len(lines), 30)
+        for line in sorted(lines):
+            self.assertIsNotNone(play.unfair(first, f"{line}\n{first}"), line)
+
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--write"]:

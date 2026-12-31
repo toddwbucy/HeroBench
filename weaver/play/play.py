@@ -31,6 +31,7 @@ Exit 0 when it did what was asked, 1 when it could not or the answer is no, 2 fo
 command. Standard library alone.
 """
 import argparse
+import unicodedata
 import ctypes
 import fcntl
 import hashlib
@@ -417,6 +418,20 @@ def reached(task, action, answer):
 STATE = re.compile(r"you are at\b|health \d|you hold|on (?:this|your) tile|you wear|you attack with"
                    r"|you resist|your damage|your levels?\b|your task\b|places:|you did:"
                    r"|you have (?:\d|no\b)", re.IGNORECASE)
+# The other lines that `facts` and `last_line` write, and the end of a game, each by the words
+# that no advice needs. The forms stand in WeaverAnalysis, `weaver-analysis-Spec` section 18. A
+# test holds this to every line that they write, so one with new words has to come in here too.
+FACT = re.compile(
+    r"\b[a-z]\w* is bought at the grand exchange\b"
+    r"|\b[a-z]\w* is gathered, [a-z]\w* level -?\d"
+    r"|\b\d+ [a-z]\w* needs? \d+ [a-z]|\bmade at the [a-z]\w* workshop, level\b"
+    r"|\b[a-z]\w* is an? [a-z]\w* from level -?\d"
+    r"|: health -?\d|\battacks with (?:none\b|[a-z]\w* -?\d)|\bresists in percent\b"
+    r"|\bif you win, it gives\b|\bempty: [a-z]"
+    r"|\ba new game\. nothing is done\b|\bso nothing was done\b|\byour last reply (?:held|was)\b"
+    r"|\byour last turn ended\b|\byou gave no reply\b|\byou asked for more than \d"
+    r"|\byou lost the fight\b|\bthe game refused it\b"
+    r"|(?:^|[-.!?:] )the task is (?:not )?done\b|\bthe game is over\b", re.IGNORECASE)
 
 
 def bought_beside(task, did):
@@ -445,19 +460,32 @@ def bought_beside(task, did):
     return list(found.values())
 
 
+def tells(text):
+    """Whether these words have the form of a fact, however they are spaced or set off."""
+    plain = "".join(one for one in unicodedata.normalize("NFKC", text)
+                    if one not in "*`" and unicodedata.category(one) != "Cf")
+    plain = " ".join(plain.split())
+    return STATE.search(plain) or FACT.search(plain)
+
+
 def unfair(recorded, changed):
     """Why a changed message may not be played on with, or None. **What the agent is told to do
     may change, and never what the game is**: every fact stands as it stood, in its order, and
-    a line beside them has none of the words that tell a fact. It cannot know a lie in other
-    words, so whoever changes a message still reads it."""
+    a line beside them has the form of none, nor of what came of the last action, also where it
+    is broken in two. It cannot know a lie in other words, so whoever changes a message still
+    reads it."""
     held = recorded.split("\n")
     wanted, how = held[:held.index(HOW[0])], FIXED
-    at = 0
+    at, beside = 0, []
     for line in changed.split("\n"):
         if at < len(wanted) and line == wanted[at]:
-            at += 1
-        elif line not in how and STATE.search(line):
-            return f"this line speaks of the game's state itself: {line}"
+            at, beside = at + 1, []
+        elif line in how:
+            beside = []
+        else:
+            beside.append(line)
+            if tells(line) or tells(" ".join(beside)):
+                return f"this line speaks of the game's state itself: {line}"
     if at < len(wanted):
         return f"this fact is not in it as it was, or not in its place: {wanted[at]}"
     if any(line not in changed.split("\n") for line in how):
