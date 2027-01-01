@@ -1,6 +1,7 @@
 """Tests of play.py against two stand-ins: the game's server (stand/main.py) and Weaver Web,
 which is here and keeps to its contract of a talking program, version 1."""
-import contextlib, io, json, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, unittest
+import contextlib, gc, io, json, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, unittest, warnings
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import play
 
@@ -107,6 +108,10 @@ def free():
 def way(replies): return lambda n, text: replies[n - 1] if n <= len(replies) else "bye"
 
 
+def read(path):
+    with open(path) as file: return file.read()
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory(); self.addCleanup(self.dir.cleanup)
@@ -120,8 +125,14 @@ class Case(unittest.TestCase):
         web = Web(*a, **k); self.addCleanup(web.close); return web
     def ask(self, *arguments):
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = play.main([str(a) for a in arguments])
+        # What Python warns of stands by itself, so the answer is read without it, and a file
+        # that a stop leaves open is a fault under every -W.
+        with warnings.catch_warnings(record=True) as warned:
+            warnings.simplefilter("always")
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = play.main([str(a) for a in arguments])
+            gc.collect()
+        self.assertEqual([str(one.message) for one in warned], [])
         said = (out.getvalue() or err.getvalue()).strip()
         return code, json.loads(said.splitlines()[-1]) if said else None
     def of(self, web): return ["--web", web.url, "--key", self.key, "--server", STAND, "--python", sys.executable, "--port", free()]
@@ -230,7 +241,7 @@ class Playing(Case):
         self.assertIn("wooden_stick is bought at the Grand Exchange.", web.sent[0])
         self.assertIn("Your levels: weaponcrafting 1, woodcutting 1.", web.sent[0])
         self.assertIn("You did: gather 4. It worked.\nYou are at 1,0. On this tile: ash_tree. Health 100. You hold: ash_wood 4.", web.sent[2])
-        self.assertNotIn(KEY, open(self.game).read())
+        self.assertNotIn(KEY, read(self.game))
         self.assertEqual(os.stat(self.game).st_mode & 0o777, 0o600)
         self.assertEqual(self.back()[1]["actions"], 6)
         code, said = self.back("--through", 2)
@@ -350,6 +361,37 @@ class Breaking(Case):
         web = self.web(lambda n, text: {"state": "not_known"}); self.game = self.at("g2")
         self.assertEqual((self.start(web)[0], len(web.sent)), (1, 3))
 
+    def test_a_stop_after_the_last_message_sends_no_other(self):
+        # Two messages were lost and have their replies since, so two lines are told of them.
+        # The third game ends for want of room, with no last message at all.
+        lost, real = {"state": "not_known"}, play.Game.write
+        class Break(BaseException): pass
+        for end in ("done", {"text": "move 1 0", "cut": "capacity"}):
+            def met():
+                web = self.web(way([lost, lost, end])); agent = web.agent
+                def late(n, text):
+                    if n == 3:
+                        for one in (0, 1): web.held[one + 1] |= {"state": "answered", "turn": f"t-{one + 1}", "text": "hm"}
+                    return agent(n, text)
+                web.agent = late
+                return web
+            self.game = self.at(f"whole-{end == 'done'}"); web = met(); self.assertEqual(self.start(web)[0], 0)
+            whole, sent = [one["line"] for one in self.lines()], len(web.sent)
+            self.assertEqual((whole.count("late"), whole[-1]), (2, "end"))
+            for at in range(whole.index("late"), len(whole)):
+                with self.subTest(end=end, at=at):
+                    self.game = self.at(f"g-{end == 'done'}-{at}"); web = met(); count = [0]
+                    def write(self, line, **members):
+                        count[0] += 1
+                        if count[0] == at + 1: raise Break
+                        return real(self, line, **members)
+                    play.Game.write = write
+                    try:
+                        with self.assertRaises(Break): self.start(web)
+                    finally: play.Game.write = real
+                    self.assertEqual(self.go(web)[0], 0)
+                    self.assertEqual(([one["line"] for one in self.lines()], len(web.sent)), (whole, sent))
+
     def test_what_a_person_has_to_mend_stops_it_and_go_goes_on(self):
         for word in ("not_loaded", "day_used", "owner_may_not", "another_run", "a_word_of_tomorrow"):
             with self.subTest(word):
@@ -410,6 +452,9 @@ class SettingBack(Case):
         self.assertIn("another program", self.back()[1]["stopped"]); held.close()
         os.chmod(self.key, 0o644); self.game = self.at("g2")
         self.assertIn("chmod 600", self.start(web)[1]["stopped"]); self.assertFalse(os.path.exists(self.game))
+        os.chmod(self.key, 0o600)
+        with mock.patch.object(play.os, "link", side_effect=FileExistsError):
+            self.assertIn("there already", self.start(web)[1]["stopped"])
         with self.assertRaisesRegex(play.Stop, "https alone"): play.Web("http://example.org", self.key)
 
 
@@ -488,11 +533,11 @@ class PlayingOn(Case):
 
     def test_a_second_game_goes_on_from_the_turn(self):
         changed = self.first(); web = self.second()
-        before = open(self.game).read()
+        before = read(self.game)
         self.assertEqual(self.ask("fair", self.game, "--through", 2, "--changed", changed), (0, {"fair": True, "why": None}))
         code, said = self.on(web, changed)
         self.assertEqual((code, said["why"], said["accepted"]), (0, "reached", 6), said)
-        self.assertEqual(open(self.game).read(), before, "the first game is never changed")
+        self.assertEqual(read(self.game), before, "the first game is never changed")
         self.assertIn("You did: move 1 1. It worked.", web.sent[0])
         two = self.at("two"); self.assertEqual(self.lines("game", two)[0]["from"]["run"], "run-1")
         self.assertEqual([one["after"] for one in self.lines("send", two)], [3, 4, 5, 6])
@@ -501,7 +546,7 @@ class PlayingOn(Case):
 
     def test_no_second_game_where_it_would_not_be_one(self):
         changed = self.first()
-        lie = self.write("lie", open(changed).read().replace("ash_wood 4", "ash_wood 9"))
+        lie = self.write("lie", read(changed).replace("ash_wood 4", "ash_wood 9"))
         self.assertFalse(self.ask("fair", self.game, "--through", 2, "--changed", lie)[1]["fair"])
         for web, text, words in [(self.second(), lie, "not fair"), (self.second(run="run-1"), changed, "not in a second run"),
                                  (self.second(by="person"), changed, "not the one played on"),
@@ -509,6 +554,15 @@ class PlayingOn(Case):
             code, said = self.on(web, text)
             self.assertEqual(code, 1); self.assertIn(words, said["stopped"]); self.assertEqual(web.sent, [])
             self.assertFalse(os.path.exists(self.at("two")))
+
+    def test_a_first_reply_that_is_not_there_is_no_reply_of_the_agent(self):
+        changed = self.first(); web = self.second(); web.last |= {"state": "gone", "text": None}
+        code, said = self.on(web, changed)
+        self.assertEqual((code, web.sent), (1, [])); self.assertIn("is not there to read", said["stopped"])
+        # Nothing was written, so the same call goes on once the record has come.
+        self.assertFalse(os.path.exists(self.at("two")))
+        web.last |= {"state": "answered", "text": "move 1 1"}
+        self.assertEqual(self.on(web, changed)[1]["accepted"], 6)
 
     def test_a_first_reply_that_holds_no_action_is_told(self):
         web = self.second(reply="Let me think.", replies=["done"])

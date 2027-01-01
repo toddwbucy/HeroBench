@@ -506,6 +506,14 @@ class Game:
             self.file = open(self.at, "w+b" if fresh else "r+b")
         except OSError as error:
             raise Stop(f"{path}: {error}")
+        try:
+            self.read(fresh)
+        except BaseException:
+            self.close()
+            raise
+
+    def read(self, fresh):
+        path = self.path
         os.chmod(self.at, 0o600)
         try:
             fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -758,8 +766,11 @@ def play(game, web, server, most):
             game.write("did", number=last["number"], action=last["action"], status=status,
                        answer=answer)
             continue
-        if last["line"] == "closed":
-            return over(game, web, board, last["why"])
+        # The last message had its end. Lines of late replies may stand after it, where the
+        # program stopped among them.
+        closed = game.of("closed")
+        if closed:
+            return over(game, web, board, closed[-1]["why"])
         turned = game.of("turn")
         why = None
         if board.over:
@@ -808,8 +819,11 @@ def play(game, web, server, most):
 
 
 def over(game, web, board, why):
-    # A message that was lost may have got its reply since. It is told and never acted on.
+    # A message that was lost may have got its reply since. It is told, once, and never acted on.
+    told = [one["number"] for one in game.of("late")]
     for one in game.of("lost"):
+        if one["number"] in told:
+            continue
         late = web.once("GET", f"messages/{one['number']}")
         if late and late.get("state") not in (None, one["state"]):
             game.write("late", number=one["number"], state=late["state"], turn=late.get("turn"),
@@ -834,11 +848,11 @@ def ready(web):
     return talk
 
 
-def start(path, web, server, task, name, build):
+def start(hold, path, web, server, task, name, build):
     goal(task)
     talk = ready(web)
     character = server.make(name, task["character"])
-    game = Game(path, fresh=True)
+    game = hold(path, fresh=True)
     game.write("game", version=1, name=name, run=talk["run"], agent=talk["agent"]["name"],
                task=task, start=task["character"], character=character, **build)
     return game.place()
@@ -849,7 +863,7 @@ def same_build(head, build):
         raise Stop("the game was played on another build of the server, whose answers may differ")
 
 
-def carry_on(first, path, web, server, through, changed):
+def carry_on(hold, first, path, web, server, through, changed):
     """The head and the past of a second game, whose agent a person has played on from turn
     `through` with a changed message. Its first reply is there already."""
     at = message_after(first.lines, through)
@@ -871,8 +885,11 @@ def carry_on(first, path, web, server, through, changed):
         break
     if (turn.get("by") or {}).get("kind") != "played_on" or turn_of(turn) != through + 1:
         raise Stop(f"the last turn of this run is not the one played on from turn {through}")
+    if turn["state"] == "gone":
+        # Read as a reply with no action, it would tell the agent what it did not do.
+        raise Stop("the first reply of the second run is not there to read")
     head = {name: value for name, value in first.head.items() if name != "line"}
-    second = Game(path, fresh=True)
+    second = hold(path, fresh=True)
     second.write("game", **{**head, "run": talk["run"], "through": through,
                             "from": {"run": first.head["run"], "through": through,
                                      "changed": changed}})
@@ -914,7 +931,9 @@ def main(arguments):
 
     try:
         if ask.verb == "fair":
-            game, changed = hold(ask.game), open(ask.changed).read().rstrip("\n")
+            game = hold(ask.game)
+            with open(ask.changed) as file:
+                changed = file.read().rstrip("\n")
             why = unfair(game.lines[message_after(game.lines, ask.through)]["text"], changed)
             print(json.dumps({"fair": why is None, "why": why}))
             return 1 if why else 0
@@ -933,16 +952,14 @@ def main(arguments):
                 task = json.load(file)
             ready(web)
             with server() as stands:
-                game = start(ask.game, web, stands, task, ask.name, build)
-                games.append(game)
+                game = start(hold, ask.game, web, stands, task, ask.name, build)
         elif ask.verb == "on":
             first = hold(ask.game)
             same_build(first.head, build)
             with open(ask.changed) as file:
                 changed = file.read().rstrip("\n")
             with server() as stands:
-                game = carry_on(first, ask.second, web, stands, ask.through, changed)
-                games.append(game)
+                game = carry_on(hold, first, ask.second, web, stands, ask.through, changed)
         else:
             game = hold(ask.game)
             same_build(game.head, build)
